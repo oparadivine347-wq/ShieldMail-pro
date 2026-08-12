@@ -1,0 +1,1039 @@
+import streamlit as st
+import pandas as pd
+import re
+import json
+import html
+from datetime import datetime
+from urllib.parse import urlparse, unquote
+
+
+# ============================================================
+# SHIELDMAIL PRO
+# Email Threat Intelligence & Phishing Risk Analyzer
+# ============================================================
+
+st.set_page_config(
+    page_title="ShieldMail Pro",
+    page_icon="🛡️",
+    layout="wide"
+)
+
+
+# ============================================================
+# PROFESSIONAL UI
+# ============================================================
+
+st.markdown("""
+<style>
+.block-container {
+    padding-top: 1.5rem;
+    max-width: 1400px;
+}
+
+.hero {
+    padding: 1.5rem;
+    border: 1px solid rgba(128,128,128,.25);
+    border-radius: 18px;
+    margin-bottom: 1rem;
+}
+
+.small {
+    color: #777;
+    font-size: .85rem;
+}
+</style>
+""", unsafe_allow_html=True)
+
+
+# ============================================================
+# SECURITY RULES
+# ============================================================
+
+RULES = [
+    (
+        "credential_theft",
+        "Credential theft",
+        [
+            "enter your password",
+            "confirm your password",
+            "send your password",
+            "password verification",
+            "login credentials",
+            "verify your login",
+            "reset your password",
+            "sign in to verify"
+        ],
+        18
+    ),
+
+    (
+        "financial_fraud",
+        "Financial/payment fraud",
+        [
+            "urgent transfer",
+            "urgent payment",
+            "wire transfer",
+            "bank transfer",
+            "change bank account",
+            "update bank details",
+            "send payment",
+            "invoice overdue",
+            "gift card",
+            "buy gift cards"
+        ],
+        16
+    ),
+
+    (
+        "account_takeover",
+        "Account takeover",
+        [
+            "account suspended",
+            "account will be suspended",
+            "unusual login",
+            "suspicious login",
+            "verify your account",
+            "confirm your account",
+            "security alert",
+            "account verification"
+        ],
+        13
+    ),
+
+    (
+        "crypto_scam",
+        "Crypto/giveaway scam",
+        [
+            "crypto giveaway",
+            "bitcoin giveaway",
+            "free crypto",
+            "free bitcoin",
+            "double your bitcoin",
+            "guaranteed crypto"
+        ],
+        16
+    ),
+
+    (
+        "social_engineering",
+        "Social engineering",
+        [
+            "keep this confidential",
+            "do not tell anyone",
+            "don't tell anyone",
+            "act now",
+            "immediately",
+            "within 24 hours",
+            "last warning",
+            "final warning",
+            "action required"
+        ],
+        8
+    ),
+
+    (
+        "malware",
+        "Potential malware delivery",
+        [
+            ".exe",
+            ".scr",
+            ".bat",
+            ".cmd",
+            ".vbs",
+            ".js",
+            ".ps1",
+            ".zip.exe"
+        ],
+        18
+    ),
+]
+
+
+# ============================================================
+# DOMAIN INTELLIGENCE
+# ============================================================
+
+SUSPICIOUS_TLDS = {
+    "zip",
+    "mov",
+    "click",
+    "top",
+    "xyz",
+    "work",
+    "gq",
+    "tk",
+    "ml",
+    "cf"
+}
+
+
+FREE_EMAIL_DOMAINS = {
+    "gmail.com",
+    "outlook.com",
+    "hotmail.com",
+    "yahoo.com",
+    "proton.me",
+    "protonmail.com"
+}
+
+
+KNOWN_BRANDS = {
+    "microsoft": [
+        "microsoft.com"
+    ],
+
+    "paypal": [
+        "paypal.com"
+    ],
+
+    "google": [
+        "google.com"
+    ],
+
+    "apple": [
+        "apple.com"
+    ],
+
+    "amazon": [
+        "amazon.com"
+    ],
+
+    "facebook": [
+        "facebook.com",
+        "meta.com"
+    ],
+
+    "instagram": [
+        "instagram.com"
+    ],
+
+    "linkedin": [
+        "linkedin.com"
+    ],
+
+    "gtbank": [
+        "gtbank.com"
+    ]
+}
+
+
+# ============================================================
+# UTILITY FUNCTIONS
+# ============================================================
+
+def clean(value):
+    """
+    Safely convert a value to a string.
+    """
+    if value is None or pd.isna(value):
+        return ""
+
+    return str(value).strip()
+
+
+def norm(value):
+    """
+    Convert text to lowercase.
+    """
+    return clean(value).lower()
+
+
+def extract_urls(text):
+    """
+    Extract HTTP/HTTPS/www URLs.
+    """
+
+    pattern = r'(?i)\b(?:https?://|www\.)[^\s<>"\']+'
+
+    urls = re.findall(pattern, text)
+
+    cleaned_urls = []
+
+    for url in urls:
+        url = url.rstrip(".,);]}")
+
+        cleaned_urls.append(url)
+
+    return cleaned_urls
+
+
+def extract_emails(text):
+    """
+    Extract email addresses.
+    """
+
+    pattern = (
+        r'(?i)\b'
+        r'[a-z0-9._%+\-]+'
+        r'@'
+        r'[a-z0-9.\-]+'
+        r'\.'
+        r'[a-z]{2,}'
+        r'\b'
+    )
+
+    return re.findall(pattern, text)
+
+
+def domain_from_url(url):
+    """
+    Extract hostname from URL.
+    """
+
+    candidate = url
+
+    if not re.match(r"(?i)^https?://", candidate):
+        candidate = "http://" + candidate
+
+    try:
+        return urlparse(candidate).hostname or ""
+
+    except Exception:
+        return ""
+
+
+def looks_like_ip(host):
+    """
+    Check whether a hostname is an IPv4 address.
+    """
+
+    return bool(
+        re.fullmatch(
+            r"\d{1,3}(?:\.\d{1,3}){3}",
+            host or ""
+        )
+    )
+
+
+def parse_sender(sender):
+    """
+    Extract local part and domain from sender.
+    """
+
+    emails = extract_emails(sender)
+
+    if not emails:
+        return "", ""
+
+    address = emails[0].lower()
+
+    if "@" not in address:
+        return "", ""
+
+    local, domain = address.split("@", 1)
+
+    return local, domain
+
+
+def domain_similarity(domain, brand):
+    """
+    Detect basic look-alike domains.
+
+    This is intentionally explainable rather than
+    pretending to be a commercial threat-intelligence feed.
+    """
+
+    d = domain.lower().replace("-", "")
+    b = brand.lower().replace("-", "")
+
+    if b in d and d != b:
+        return True
+
+    substitutions = str.maketrans({
+        "0": "o",
+        "1": "l",
+        "3": "e",
+        "5": "s",
+        "7": "t"
+    })
+
+    if d.translate(substitutions) == b and d != b:
+        return True
+
+    if len(d) == len(b) + 1:
+
+        for i in range(len(d)):
+
+            if d[:i] + d[i + 1:] == b:
+                return True
+
+    return False
+
+
+# ============================================================
+# SENDER ANALYSIS
+# ============================================================
+
+def analyze_sender(sender, subject, body):
+
+    score = 0
+    findings = []
+
+    local, domain = parse_sender(sender)
+
+    if not domain:
+
+        score += 5
+
+        findings.append(
+            (
+                "Sender",
+                "Sender address is missing or malformed.",
+                5
+            )
+        )
+
+        return score, findings
+
+
+    # Free email provider
+    if domain in FREE_EMAIL_DOMAINS:
+
+        score += 1
+
+        findings.append(
+            (
+                "Sender",
+                f"Sender uses a free-mail domain ({domain}); "
+                "this is not proof of phishing.",
+                1
+            )
+        )
+
+
+    # High-trust job titles
+    trusted_roles = [
+        "security",
+        "admin",
+        "support",
+        "billing",
+        "finance",
+        "payroll"
+    ]
+
+    found_roles = [
+        role
+        for role in trusted_roles
+        if role in local
+    ]
+
+    if found_roles:
+
+        score += 2
+
+        findings.append(
+            (
+                "Sender",
+                "Sender uses a high-trust role such as "
+                + ", ".join(found_roles)
+                + ".",
+                2
+            )
+        )
+
+
+    # Brand impersonation
+    for brand, official_domains in KNOWN_BRANDS.items():
+
+        if brand in local and domain not in official_domains:
+
+            score += 10
+
+            findings.append(
+                (
+                    "Impersonation",
+                    f"Sender appears to impersonate "
+                    f"{brand}, but uses {domain}.",
+                    10
+                )
+            )
+
+            break
+
+
+    return score, findings
+
+
+# ============================================================
+# URL ANALYSIS
+# ============================================================
+
+def analyze_urls(text):
+
+    score = 0
+    findings = []
+
+    urls = extract_urls(text)
+
+    for url in urls:
+
+        host = domain_from_url(url)
+
+        if not host:
+
+            score += 3
+
+            findings.append(
+                (
+                    "URL",
+                    "A malformed or unreadable URL was detected.",
+                    3
+                )
+            )
+
+            continue
+
+
+        host = host.lower().rstrip(".")
+
+
+        # IP URL
+        if looks_like_ip(host):
+
+            score += 12
+
+            findings.append(
+                (
+                    "URL",
+                    f"URL uses an IP address instead of a "
+                    f"normal domain: {host}",
+                    12
+                )
+            )
+
+
+        # URL @ obfuscation
+        try:
+
+            parsed = urlparse(
+                ("http://" + url)
+                if not url.lower().startswith("http")
+                else url
+            )
+
+            if "@" in parsed.path:
+
+                score += 8
+
+                findings.append(
+                    (
+                        "URL",
+                        "URL contains an @ symbol, "
+                        "a possible obfuscation indicator.",
+                        8
+                    )
+                )
+
+        except Exception:
+            pass
+
+
+        # Excessive subdomains
+        if host.count(".") >= 4:
+
+            score += 4
+
+            findings.append(
+                (
+                    "URL",
+                    f"URL contains many subdomains: {host}",
+                    4
+                )
+            )
+
+
+        # Suspicious TLD
+        if "." in host:
+
+            tld = host.rsplit(".", 1)[-1]
+
+            if tld in SUSPICIOUS_TLDS:
+
+                score += 4
+
+                findings.append(
+                    (
+                        "URL",
+                        f"Domain uses a higher-risk TLD: .{tld}",
+                        4
+                    )
+                )
+
+
+        # Sensitive URL words
+        decoded = unquote(url).lower()
+
+        sensitive_words = [
+            "login",
+            "verify",
+            "password",
+            "wallet",
+            "payment"
+        ]
+
+        matched_words = [
+            word
+            for word in sensitive_words
+            if word in decoded
+        ]
+
+        if matched_words:
+
+            score += 4
+
+            findings.append(
+                (
+                    "URL",
+                    "URL contains sensitive-action terms: "
+                    + ", ".join(matched_words),
+                    4
+                )
+            )
+
+
+        # Brand impersonation
+        for brand, official_domains in KNOWN_BRANDS.items():
+
+            if brand in host and host not in official_domains:
+
+                score += 12
+
+                findings.append(
+                    (
+                        "Impersonation",
+                        f"URL appears to imitate "
+                        f"{brand}: {host}",
+                        12
+                    )
+                )
+
+                break
+
+
+    return score, findings, urls
+
+
+# ============================================================
+# CONTENT/RULE ANALYSIS
+# ============================================================
+
+def analyze_rules(text):
+
+    score = 0
+    findings = []
+
+    low = norm(text)
+
+    for category, label, patterns, weight in RULES:
+
+        matches = [
+            pattern
+            for pattern in patterns
+            if pattern in low
+        ]
+
+        if matches:
+
+            score += weight
+
+            findings.append(
+                (
+                    label,
+                    "Matched: " + ", ".join(matches[:4]),
+                    weight
+                )
+            )
+
+
+    return score, findings
+
+
+# ============================================================
+# EXPLAINABLE AI-STYLE ANALYSIS
+# ============================================================
+
+def heuristic_ai_summary(score, findings, subject):
+
+    categories = [
+        item[0]
+        for item in findings
+    ]
+
+
+    if score >= 70:
+
+        severity = "Critical"
+
+        action = (
+            "Quarantine and investigate before delivery "
+            "or user interaction."
+        )
+
+    elif score >= 40:
+
+        severity = "High"
+
+        action = (
+            "Hold for security review and verify the "
+            "sender through a trusted channel."
+        )
+
+    elif score >= 20:
+
+        severity = "Medium"
+
+        action = (
+            "Treat cautiously and verify links, sender "
+            "identity, and requested actions."
+        )
+
+    else:
+
+        severity = "Low"
+
+        action = (
+            "No strong phishing indicators were detected; "
+            "normal security controls should still apply."
+        )
+
+
+    if "Credential theft" in categories:
+
+        attack = "Likely credential-harvesting attempt"
+
+    elif "Financial/payment fraud" in categories:
+
+        attack = (
+            "Possible payment or business-email-compromise "
+            "style fraud"
+        )
+
+    elif "Potential malware delivery" in categories:
+
+        attack = "Potential malware delivery"
+
+    elif "Account takeover" in categories:
+
+        attack = "Possible account-takeover attempt"
+
+    elif "Crypto/giveaway scam" in categories:
+
+        attack = "Possible cryptocurrency/giveaway scam"
+
+    elif "Impersonation" in categories:
+
+        attack = "Possible brand or identity impersonation"
+
+    else:
+
+        attack = "No dominant attack category identified"
+
+
+    return {
+        "severity": severity,
+        "attack_type": attack,
+        "action": action,
+        "summary": (
+            f"Analysis of "
+            f"'{subject or 'untitled email'}' "
+            f"identified {len(findings)} "
+            f"security signal(s)."
+        )
+    }
+
+
+# ============================================================
+# MASTER SCANNER
+# ============================================================
+
+def scan_email(sender, subject, body):
+
+    text = f"{sender} {subject} {body}"
+
+    score = 0
+
+    findings = []
+
+
+    # Sender
+    sender_score, sender_findings = analyze_sender(
+        sender,
+        subject,
+        body
+    )
+
+    score += sender_score
+    findings.extend(sender_findings)
+
+
+    # Content
+    rule_score, rule_findings = analyze_rules(text)
+
+    score += rule_score
+    findings.extend(rule_findings)
+
+
+    # URLs
+    url_score, url_findings, urls = analyze_urls(text)
+
+    score += url_score
+    findings.extend(url_findings)
+
+
+    # Multiple urgency indicators
+    urgency_terms = [
+        "immediately",
+        "urgent",
+        "act now",
+        "within 24 hours",
+        "final warning"
+    ]
+
+    urgency_count = sum(
+        term in norm(text)
+        for term in urgency_terms
+    )
+
+    if urgency_count >= 2:
+
+        score += 6
+
+        findings.append(
+            (
+                "Social engineering",
+                "Multiple urgency signals were detected.",
+                6
+            )
+        )
+
+
+    # Stable 0-100 score
+    score = min(100, score)
+
+
+    # Verdict
+    if score >= 70:
+
+        verdict = "🔴 PHISHING"
+        risk = "CRITICAL"
+
+    elif score >= 40:
+
+        verdict = "🟠 HIGH RISK"
+        risk = "HIGH"
+
+    elif score >= 20:
+
+        verdict = "🟡 SUSPICIOUS"
+        risk = "MEDIUM"
+
+    else:
+
+        verdict = "🟢 LOW RISK"
+        risk = "LOW"
+
+
+    # Remove duplicate findings
+    seen = set()
+    unique_findings = []
+
+    for item in findings:
+
+        key = item[1]
+
+        if key not in seen:
+
+            seen.add(key)
+            unique_findings.append(item)
+
+
+    ai = heuristic_ai_summary(
+        score,
+        unique_findings,
+        subject
+    )
+
+
+    return {
+        "score": score,
+        "verdict": verdict,
+        "risk": risk,
+        "findings": unique_findings,
+        "urls": urls,
+        "ai": ai
+    }
+
+
+# ============================================================
+# OPTIONAL EXTERNAL AI HOOK
+# ============================================================
+
+def get_ai_key():
+
+    try:
+
+        if "OPENAI_API_KEY" in st.secrets:
+
+            return st.secrets["OPENAI_API_KEY"]
+
+    except Exception:
+
+        pass
+
+    return None
+
+
+def optional_ai_analysis(
+    sender,
+    subject,
+    body,
+    base_result
+):
+    """
+    Optional external AI integration point.
+
+    The application does NOT require an API key.
+    The built-in security engine continues working
+    without an external AI service.
+    """
+
+    return None
+
+
+# ============================================================
+# DEMO EMAILS
+# ============================================================
+
+DEMO_EMAILS = [
+
+    {
+        "sender": "finance@company-example.com",
+        "subject": "Urgent transfer required",
+        "body": (
+            "Please make an urgent bank transfer immediately "
+            "and keep this confidential."
+        )
+    },
+
+    {
+        "sender": "security@microsoft-support.example",
+        "subject": "Verify your account",
+        "body": (
+            "Your account will be suspended. "
+            "Sign in to verify your password at "
+            "http://198.51.100.22/login."
+        )
+    },
+
+    {
+        "sender": "newsletter@trusted-example.com",
+        "subject": "Monthly company newsletter",
+        "body": (
+            "Here are this month's company updates "
+            "and meeting dates."
+        )
+    }
+
+]
+
+
+# ============================================================
+# SESSION STATE
+# ============================================================
+
+if "history" not in st.session_state:
+
+    st.session_state.history = []
+
+
+# ============================================================
+# HEADER
+# ============================================================
+
+st.markdown(
+    """
+    <div class="hero">
+
+    <h1>🛡️ ShieldMail Pro</h1>
+
+    <p>
+    <b>Email Threat Intelligence & Phishing Risk Analyzer</b>
+    </p>
+
+    <p class="small">
+    Explainable security analysis for suspicious emails,
+    links, senders and bulk datasets.
+    </p>
+
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
+
+# ============================================================
+# SIDEBAR
+# ============================================================
+
+with st.sidebar:
+
+    st.header("⚙️ Security Controls")
+
+    sensitivity = st.select_slider(
+        "Detection sensitivity",
+        options=[
+            "Conservative",
+            "Balanced",
+            "Aggressive"
+        ],
+        value="Balanced"
+    )
+
+    st.divider()
+
+    st.metric(
+        "Session scans",
+        len(st.session_state.history)
+    )
+
+    st.caption(
+        "The built-in engine runs locally in the app "
+        "and does not require an API."
+    )
+
+
+# ============================================================
+# MAIN TABS
+# ============================================================
+
+tab_scan, tab_bulk, tab_demo, tab_history, tab_about = st.tabs(
+    [
+        "🔎 Scanner",
+        "📁 Bulk Analysis",
+        "🧪 Demo",
+        "🕒 History",
+        "ℹ️ Product"
+    ]
+)
+
+
+# ============================================================
+# SINGLE EMAIL SCANNER
+# ============================================================
+
+with tab_scan:
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        sender = st.text_input(
+            "Sender",
+            placeholder="security@example.com"
+        )
+
+    with c2:
+
+        subject = st.text_input(
+            "Subject",
+            placeholder
