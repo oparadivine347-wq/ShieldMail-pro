@@ -1036,4 +1036,541 @@ with tab_scan:
 
         subject = st.text_input(
             "Subject",
-            placeholder
+            placeholder="Example: Urgent account verification required"
+        )
+
+    body = st.text_area(
+        "Email Body",
+        height=220,
+        placeholder="Paste the full email content here..."
+    )
+
+    st.divider()
+
+    scan_button = st.button(
+        "🔎 Analyze Email",
+        type="primary",
+        use_container_width=True
+    )
+
+    if scan_button:
+
+        if not sender and not subject and not body:
+
+            st.warning("Please enter at least an email, subject, or message.")
+
+        else:
+
+            result = scan_email(
+                sender,
+                subject,
+                body
+            )
+
+            # Apply detection sensitivity
+            if sensitivity == "Conservative":
+                adjusted_score = int(result["score"] * 0.85)
+
+            elif sensitivity == "Aggressive":
+                adjusted_score = int(result["score"] * 1.15)
+
+            else:
+                adjusted_score = result["score"]
+
+            adjusted_score = min(100, adjusted_score)
+
+            # Recalculate verdict
+            if adjusted_score >= 70:
+                result["verdict"] = "🔴 PHISHING"
+                result["risk"] = "CRITICAL"
+
+            elif adjusted_score >= 40:
+                result["verdict"] = "🟠 HIGH RISK"
+                result["risk"] = "HIGH"
+
+            elif adjusted_score >= 20:
+                result["verdict"] = "🟡 SUSPICIOUS"
+                result["risk"] = "MEDIUM"
+
+            else:
+                result["verdict"] = "🟢 LOW RISK"
+                result["risk"] = "LOW"
+
+            result["score"] = adjusted_score
+
+            # Save to history
+            history_item = {
+                "timestamp": datetime.now().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "sender": sender,
+                "subject": subject,
+                "score": result["score"],
+                "verdict": result["verdict"],
+                "risk": result["risk"]
+            }
+
+            st.session_state.history.insert(
+                0,
+                history_item
+            )
+
+            # Results
+            st.subheader("🛡️ Security Assessment")
+
+            m1, m2, m3 = st.columns(3)
+
+            with m1:
+                st.metric(
+                    "Risk Score",
+                    f"{result['score']}/100"
+                )
+
+            with m2:
+                st.metric(
+                    "Risk Level",
+                    result["risk"]
+                )
+
+            with m3:
+                st.metric(
+                    "Verdict",
+                    result["verdict"]
+                )
+
+            st.divider()
+
+            # AI-style summary
+            st.subheader("🧠 Analysis Summary")
+
+            st.info(
+                result["ai"]["summary"]
+                + " "
+                + result["ai"]["attack_type"]
+                + ". "
+                + result["ai"]["action"]
+            )
+
+            # Findings
+            st.subheader("🚨 Security Findings")
+
+            if result["findings"]:
+
+                findings_data = []
+
+                for category, description, points in result["findings"]:
+
+                    findings_data.append(
+                        {
+                            "Category": category,
+                            "Finding": description,
+                            "Risk Points": points
+                        }
+                    )
+
+                findings_df = pd.DataFrame(findings_data)
+
+                st.dataframe(
+                    findings_df,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            else:
+
+                st.success(
+                    "No strong phishing indicators were detected."
+                )
+
+            # URLs
+            if result["urls"]:
+
+                st.subheader("🔗 Detected URLs")
+
+                for url in result["urls"]:
+
+                    st.code(
+                        url,
+                        language="text"
+                    )
+
+
+# ============================================================
+# BULK ANALYSIS
+# ============================================================
+
+with tab_bulk:
+
+    st.subheader("📁 Bulk Email Analysis")
+
+    st.write(
+        "Upload a CSV containing email messages for automated "
+        "phishing-risk analysis."
+    )
+
+    st.caption(
+        "Recommended columns: sender, subject, body"
+    )
+
+    uploaded_file = st.file_uploader(
+        "Upload CSV",
+        type=["csv"]
+    )
+
+    if uploaded_file:
+
+        try:
+
+            df = pd.read_csv(uploaded_file)
+
+            st.success(
+                f"Loaded {len(df)} email record(s)."
+            )
+
+            st.dataframe(
+                df.head(10),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            # Find columns flexibly
+            columns_lower = {
+                str(column).lower().strip(): column
+                for column in df.columns
+            }
+
+            sender_column = (
+                columns_lower.get("sender")
+                or columns_lower.get("email")
+                or columns_lower.get("from")
+            )
+
+            subject_column = (
+                columns_lower.get("subject")
+                or columns_lower.get("title")
+            )
+
+            body_column = (
+                columns_lower.get("body")
+                or columns_lower.get("message")
+                or columns_lower.get("content")
+                or columns_lower.get("text")
+            )
+
+            if not sender_column:
+                st.error(
+                    "CSV must contain a sender column "
+                    "(for example: sender, email, or from)."
+                )
+
+            elif not body_column:
+                st.error(
+                    "CSV must contain a body column "
+                    "(for example: body, message, content, or text)."
+                )
+
+            else:
+
+                if st.button(
+                    "🚀 Analyze Dataset",
+                    type="primary",
+                    use_container_width=True
+                ):
+
+                    bulk_results = []
+
+                    progress = st.progress(0)
+
+                    total = len(df)
+
+                    for index, row in df.iterrows():
+
+                        row_sender = clean(
+                            row.get(sender_column, "")
+                        )
+
+                        row_subject = (
+                            clean(row.get(subject_column, ""))
+                            if subject_column
+                            else ""
+                        )
+
+                        row_body = clean(
+                            row.get(body_column, "")
+                        )
+
+                        result = scan_email(
+                            row_sender,
+                            row_subject,
+                            row_body
+                        )
+
+                        bulk_results.append(
+                            {
+                                "Sender": row_sender,
+                                "Subject": row_subject,
+                                "Risk Score": result["score"],
+                                "Risk": result["risk"],
+                                "Verdict": result["verdict"],
+                                "Findings": len(
+                                    result["findings"]
+                                )
+                            }
+                        )
+
+                        progress.progress(
+                            (index + 1) / total
+                        )
+
+                    results_df = pd.DataFrame(
+                        bulk_results
+                    )
+
+                    st.session_state["bulk_results"] = results_df
+
+                    st.success(
+                        "Bulk analysis completed successfully."
+                    )
+
+        except Exception as error:
+
+            st.error(
+                f"Could not process the CSV: {error}"
+            )
+
+    if "bulk_results" in st.session_state:
+
+        results_df = st.session_state["bulk_results"]
+
+        st.subheader("📊 Bulk Results")
+
+        st.dataframe(
+            results_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        c1, c2, c3 = st.columns(3)
+
+        with c1:
+            st.metric(
+                "Emails Analyzed",
+                len(results_df)
+            )
+
+        with c2:
+            high_risk = (
+                results_df["Risk"].isin(
+                    ["HIGH", "CRITICAL"]
+                ).sum()
+            )
+
+            st.metric(
+                "High/Critical",
+                int(high_risk)
+            )
+
+        with c3:
+            suspicious = (
+                results_df["Risk"] == "MEDIUM"
+            ).sum()
+
+            st.metric(
+                "Suspicious",
+                int(suspicious)
+            )
+
+        csv_data = results_df.to_csv(
+            index=False
+        ).encode("utf-8")
+
+        st.download_button(
+            "⬇️ Download Analysis CSV",
+            data=csv_data,
+            file_name="shieldmail_analysis.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+
+# ============================================================
+# DEMO TAB
+# ============================================================
+
+with tab_demo:
+
+    st.subheader("🧪 ShieldMail Pro Demo")
+
+    st.write(
+        "Try the built-in examples to see how the security "
+        "engine handles different types of messages."
+    )
+
+    for index, demo in enumerate(DEMO_EMAILS):
+
+        with st.expander(
+            f"Example {index + 1}: {demo['subject']}"
+        ):
+
+            st.write(
+                f"**Sender:** {demo['sender']}"
+            )
+
+            st.write(
+                f"**Subject:** {demo['subject']}"
+            )
+
+            st.write(
+                f"**Message:** {demo['body']}"
+            )
+
+            if st.button(
+                "🔎 Analyze This Email",
+                key=f"demo_scan_{index}"
+            ):
+
+                result = scan_email(
+                    demo["sender"],
+                    demo["subject"],
+                    demo["body"]
+                )
+
+                st.metric(
+                    "Risk Score",
+                    f"{result['score']}/100"
+                )
+
+                st.write(
+                    f"**Risk:** {result['risk']}"
+                )
+
+                st.write(
+                    f"**Verdict:** {result['verdict']}"
+                )
+
+                if result["findings"]:
+
+                    for category, description, points in result["findings"]:
+
+                        st.warning(
+                            f"**{category}** — "
+                            f"{description} "
+                            f"(+{points})"
+                        )
+
+                else:
+
+                    st.success(
+                        "No strong phishing indicators detected."
+                    )
+
+
+# ============================================================
+# HISTORY TAB
+# ============================================================
+
+with tab_history:
+
+    st.subheader("🕒 Scan History")
+
+    if st.session_state.history:
+
+        history_df = pd.DataFrame(
+            st.session_state.history
+        )
+
+        st.dataframe(
+            history_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        history_csv = history_df.to_csv(
+            index=False
+        ).encode("utf-8")
+
+        st.download_button(
+            "⬇️ Download Scan History",
+            data=history_csv,
+            file_name="shieldmail_history.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+        if st.button(
+            "🗑️ Clear History",
+            use_container_width=True
+        ):
+
+            st.session_state.history = []
+
+            st.rerun()
+
+    else:
+
+        st.info(
+            "No scans have been performed in this session yet."
+        )
+
+
+# ============================================================
+# PRODUCT / ABOUT TAB
+# ============================================================
+
+with tab_about:
+
+    st.subheader("🛡️ About ShieldMail Pro")
+
+    st.markdown(
+        """
+        ### Email Threat Intelligence & Phishing Risk Analyzer
+
+        ShieldMail Pro is an explainable email-security analysis
+        application designed to identify common phishing and
+        social-engineering indicators.
+
+        **Core capabilities**
+
+        - 🔐 Credential-theft detection
+        - 💳 Financial-fraud detection
+        - 👤 Account-takeover indicators
+        - 🪙 Cryptocurrency scam detection
+        - 🎭 Social-engineering detection
+        - 🦠 Potential malware indicators
+        - 🔗 Suspicious URL analysis
+        - 🌐 IP-address URL detection
+        - 🏷️ Brand impersonation detection
+        - 📊 Risk scoring from 0–100
+        - 📁 Bulk CSV analysis
+        - 🕒 Session scan history
+
+        ### Explainable by design
+
+        ShieldMail Pro does not pretend that a simple rule engine
+        is a magical cybersecurity AI.
+
+        Each finding is displayed with the reason it contributed
+        to the risk score, making the analysis easier to understand
+        and audit.
+
+        ### Important
+
+        This tool is an educational and defensive security analyzer.
+
+        It should not be treated as a replacement for professional
+        email-security systems, sandboxing, antivirus software,
+        threat-intelligence feeds, or a human security investigation.
+        """
+    )
+
+
+# ============================================================
+# FOOTER
+# ============================================================
+
+st.divider()
+
+st.caption(
+    "🛡️ ShieldMail Pro • Explainable Email Threat Intelligence "
+    "• Defensive Security Tool"
+)
